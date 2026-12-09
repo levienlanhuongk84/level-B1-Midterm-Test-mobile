@@ -477,6 +477,7 @@ setTheme((() => { try { return localStorage.getItem('lh-theme') || (matchMedia('
 $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
 $$('#tabbar button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 function go(tab) {
+  stopAudio();
   TAB = tab; $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   if (tab === 'test' && S.status === 'running') { renderExam(); return; }
   document.body.classList.remove('exam');
@@ -993,8 +994,8 @@ function renderGuide() {
 /* checks only (?local=1): a hook to fill answers without tapping each one */
 if (LOCAL) window.__mt = { get: () => S, set: f => { f(S, TEST); save(); if (S.status === 'running' && document.body.classList.contains('exam')) renderExam(); } };
 /* ---------------- boot ---------------- */
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { S.lastTick = Date.now(); if (S.pending && CONFIG.API_URL) send(); if (S.status === 'running' && S.phase === 'run' && document.body.classList.contains('exam')) keepAwake(); } });
-window.addEventListener('pagehide', () => { if (S.status !== 'running') return; const ta = $('#ta'), p = curPart(); if (ta && p && p.kind === 'writing') S.writing[p.id] = ta.value; save(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { stopAudio(); const p = curPart(); if (S.status === 'running' && p && p.kind === 'listening' && document.body.classList.contains('exam')) renderAudio(p); return; } if (document.visibilityState === 'visible') { S.lastTick = Date.now(); if (S.pending && CONFIG.API_URL) send(); if (S.status === 'running' && S.phase === 'run' && document.body.classList.contains('exam')) keepAwake(); } });
+window.addEventListener('pagehide', () => { stopAudio(); if (S.status !== 'running') return; const ta = $('#ta'), p = curPart(); if (ta && p && p.kind === 'writing') S.writing[p.id] = ta.value; save(); });
 setInterval(() => { if (S.status === 'running' && S.phase === 'run' && S.mode === 'exam' && !tick && Date.now() - S.secStart >= S.secDur * 1000) go('test'); }, 5000);
 if (S.assign) applyMins(S.assign);
 loadClasses(); refreshSettings(2);
