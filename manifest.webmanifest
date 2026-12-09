@@ -1,0 +1,30 @@
+{
+ "name": "B1 Midterm Test · LVLH",
+ "short_name": "B1 Midterm",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#F6F1FA",
+ "theme_color": "#613087",
+ "lang": "en",
+ "description": "B1 Midterm Test, Units 1–6, VSTEP B1 format (mobile app).",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-maskable.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
