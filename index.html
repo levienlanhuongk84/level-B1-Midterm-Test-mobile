@@ -522,7 +522,7 @@ function renderHome() {
   else cta = `<button class="btn block" data-go="test">Start the test</button>`;
   const status = sk => { if (!S.skills.includes(sk) || S.status === 'idle') return ''; const i = S.skills.indexOf(sk); if (done || i < S.si) return '<span class="chip gd">Done</span>'; if (running && i === S.si) return '<span class="chip or">Now</span>'; return '<span class="chip">Next</span>'; };
   const blurb = { reading: '4 passages · 40 questions', listening: '8 announcements · 3 conversations · 3 talks', writing: `${W1FORM[0].toUpperCase() + W1FORM.slice(1)} 120+ words · essay 250+ words`, speaking: 'Interview · long turn · discussion' };
-  const install = standalone() ? '' : installEvt ? `<div class="card row"><div class="grow"><b>Install the app</b><div class="sub" style="margin:2px 0 0">Open the test from your home screen, full screen.</div></div><button class="btn sm" id="btn-install">Install</button></div>`
+  const install = standalone() || running || S.pending ? '' : installEvt ? `<div class="card row"><div class="grow"><b>Install the app</b><div class="sub" style="margin:2px 0 0">Open the test from your home screen, full screen.</div></div><button class="btn sm" id="btn-install">Install</button></div>`
     : isIOS ? `<div class="card"><b>Add to your home screen</b><div class="sub" style="margin:4px 0 0">In Safari, tap <b>Share</b> <span aria-hidden="true">⎋</span> then <b>Add to Home Screen</b>. The test then opens full screen like an app.</div></div>` : '';
   view.innerHTML = `<div class="hero-wrap">${heroHtml()}</div>
     <div class="card greet"><div class="eyebrow" style="color:#FCB715">${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
@@ -617,7 +617,7 @@ function xbar(sub) {
   return `<div class="xbar"><div class="top"><button class="icon-btn" id="btn-x" aria-label="Leave">${IC.x}</button><div class="lbl"><b>${esc(PLAN[sk].label)} <span class="muted" style="font-weight:500;font-size:13px">· section ${S.si + 1}/${S.skills.length}</span></b><small>${esc(sub || '')}</small></div>${S.phase === 'run' ? `<span class="timer" id="timer">${IC.clock}<span id="timer-v">--:--</span></span>` : ''}</div><div class="prog"><i id="prog"></i></div></div>`;
 }
 function renderIntro() {
-  clearInterval(tick); stopAudio();
+  stopTimer(); stopAudio();
   const sk = curSkill(), pl = PLAN[sk], tp = takenParts(sk), total = skillMinutes(sk);
   const extra = sk === 'listening' ? `<li>Put on headphones. Each recording plays <b>once</b>${TEST.plays === 2 ? ', and on it you hear every announcement, conversation and talk <b>twice</b>' : ''}${S.mode === 'practice' ? ' (practice mode: you can pause and replay)' : ''}. Read the questions during the pauses.</li><li>Keep this screen open while the recording plays.</li>`
     : sk === 'speaking' ? '<li>Allow the microphone when the phone asks. Recordings stay on this phone and are not sent.</li><li>You get 5 minutes to read the topic card and make notes first.</li>'
@@ -649,7 +649,7 @@ function renderRun() {
     body = `<div class="rsplit" id="rsplit" style="--ph:${S.ph}%"><div class="rpass${S.passOpen ? '' : ' closed'}" id="rpass"><h3>${esc(p.title)}</h3>${p.src.paras.map((t, i) => `<p><span class="pn">${i + 1}</span>${esc(t)}</p>`).join('')}</div>
       <div class="rhandle" id="rhandle"><button id="btn-pass">${S.passOpen ? 'Hide passage' : 'Show passage'}</button><span class="grip"></span><button id="btn-big">${S.ph > 60 ? 'More questions' : 'More passage'}</button></div>
       <div class="rq" id="rq">${qCard(it)}</div></div>`;
-    const firstOfAll = S.pi === 0 && qi === 0, lastOfAll = lastPart && qi === items.length - 1;
+    const firstOfAll = qi === 0 && prevOpen() < 0, lastOfAll = qi === items.length - 1 && nextOpen() < 0;
     foot = `<button class="nav" id="btn-prev" ${firstOfAll ? 'disabled' : ''} aria-label="Previous">${IC.prev}</button><button class="mid" id="btn-grid">${IC.grid} Q${it.n} · ${answered}/${its.length} answered</button>${lastOfAll ? finishBtn : `<button class="nav" id="btn-next" aria-label="Next" style="background:var(--purple);color:var(--on-purple);border-color:var(--purple)">${IC.next}</button>`}`;
   } else if (p.kind === 'listening') {
     const L = p.src;
@@ -694,7 +694,7 @@ function renderRun() {
   if (p.kind === 'writing') mountWriting(p);
   if (p.kind === 'prep') $('#ta-notes').addEventListener('input', e => { S.writing.notes = e.target.value; save(); });
   if (p.kind === 'speak') $('#btn-rec').onclick = () => toggleRec(p.id);
-  startTimer();
+  startTimer(); keepAwake();
 }
 function nextOpen() { const ps = curParts(); for (let i = S.pi + 1; i < ps.length; i++) if (!partShut(i)) return i; return -1; }
 function prevOpen() { for (let i = S.pi - 1; i >= 0; i--) if (!partShut(i)) return i; return -1; }
@@ -768,24 +768,40 @@ function openGrid() {
 }
 
 /* audio: exam mode plays the recording once, no pause or replay (the recording itself holds every text twice) */
+function audioVirt(pid) { const pos = S.audioPos[pid] || 0, at = (S.audioAt || {})[pid]; return S.audio[pid] === 'playing' && at ? pos + (Date.now() - at) / 1000 : pos; }
+function audioLive(pid) { const p = PART[pid]; return S.audio[pid] === 'playing' && audioVirt(pid) < p.src.audioMin * 60 + 5; }
+function lockMediaKeys(on) { try { if (!('mediaSession' in navigator)) return; ['pause', 'stop', 'seekbackward', 'seekforward', 'seekto', 'previoustrack', 'nexttrack'].forEach(k => { try { navigator.mediaSession.setActionHandler(k, on ? () => {} : null); } catch (e) {} }); } catch (e) {} }
+/* exam mode: the recording runs on like the exam recording in the room. Time spent away from it (another part, Leave, a reload,
+   a phone call, a pause from the lock screen) is not given back: play rejoins it where it has got to by the clock. */
 function renderAudio(p) {
-  const box = $('#audio'); const st = S.audio[p.id] || 'idle';
+  const box = $('#audio'); if (!S.audioAt) S.audioAt = {};
   if (AU) { try { AU.pause(); } catch (e) {} AU = null; }
-  if (S.mode === 'practice') { box.style.display = 'block'; box.innerHTML = `<div class="st" style="margin:0 0 8px"><b>Practice mode:</b> play, pause or replay as often as you like.</div><audio controls preload="auto" src="${esc(p.src.audio)}"></audio>`; return; }
-  const once = st === 'ended';
-  box.innerHTML = `<button class="play" id="btn-play" ${once ? 'disabled' : ''} aria-label="Play">${once ? '✓' : IC.play}</button><div class="grow"><div class="st" id="au-st">${once ? '<b>The recording has finished.</b> Check your answers, then go on.' : st === 'playing' ? '<b>Continue the recording:</b> press play to go on from where it stopped.' : `<b>Press play once.</b> About ${p.src.audioMin} minutes; it cannot be paused or replayed.`}</div><div class="track"><i id="au-fill" style="width:${once ? 100 : 0}%"></i></div></div>`;
-  AU = new Audio(p.src.audio); AU.preload = 'auto';
-  const resume = S.audioPos[p.id] || 0;
-  AU.addEventListener('timeupdate', () => { if (!AU || !AU.duration) return; const f = $('#au-fill'), s = $('#au-st'); if (f) f.style.width = (AU.currentTime / AU.duration * 100) + '%'; if (s) s.innerHTML = `<b>Playing…</b> ${mmss(AU.currentTime)} / ${mmss(AU.duration)}`; if (Math.floor(AU.currentTime) % 2 === 0) { S.audioPos[p.id] = AU.currentTime; save(); } });
-  AU.addEventListener('ended', () => { S.audio[p.id] = 'ended'; S.audioPos[p.id] = 0; save(); const b = $('#btn-play'); if (b) { b.disabled = true; b.textContent = '✓'; } const s = $('#au-st'); if (s) s.innerHTML = '<b>The recording has finished.</b> Check your answers, then go on.'; const f = $('#au-fill'); if (f) f.style.width = '100%'; });
+  if (S.mode === 'practice') { lockMediaKeys(false); box.style.display = 'block'; box.innerHTML = `<div class="st" style="margin:0 0 8px"><b>Practice mode:</b> play, pause or replay as often as you like.</div><audio controls preload="auto" src="${esc(p.src.audio)}"></audio>`; return; }
+  if (S.audio[p.id] === 'playing' && !audioLive(p.id)) { S.audio[p.id] = 'ended'; save(); }
+  const st = S.audio[p.id] || 'idle', once = st === 'ended';
+  const msgEnded = '<b>The recording has finished.</b> Check your answers, then go on.';
+  const msgAway = '<b>The recording went on without you.</b> Press play to rejoin it where it has got to.';
+  box.innerHTML = `<button class="play" id="btn-play" ${once ? 'disabled' : ''} aria-label="Play">${once ? '✓' : IC.play}</button><div class="grow"><div class="st" id="au-st">${once ? msgEnded : st === 'playing' ? msgAway : `<b>Press play once.</b> About ${p.src.audioMin} minutes; it cannot be paused or replayed.`}</div><div class="track"><i id="au-fill" style="width:${once ? 100 : 0}%"></i></div></div>`;
+  const a = AU = new Audio(p.src.audio); a.preload = 'auto';
+  const mine = () => AU === a;
+  const ui = (btn, msg, fill) => { if (!mine()) return; const b = $('#btn-play'), s2 = $('#au-st'), f = $('#au-fill'); if (b && btn) { b.disabled = btn === 'done'; b.innerHTML = btn === 'done' ? '✓' : btn === 'play' ? IC.play : '♪'; } if (s2 && msg) s2.innerHTML = msg; if (f && fill != null) f.style.width = fill + '%'; };
+  const markEnded = () => { S.audio[p.id] = 'ended'; S.audioPos[p.id] = 0; save(); lockMediaKeys(false); ui('done', msgEnded, 100); };
+  let lastSave = 0;
+  a.addEventListener('timeupdate', () => { if (!mine() || !a.duration || a.paused) return; S.audioPos[p.id] = a.currentTime; S.audioAt[p.id] = Date.now(); ui(null, `<b>Playing…</b> ${mmss(a.currentTime)} / ${mmss(a.duration)}`, a.currentTime / a.duration * 100); if (Date.now() - lastSave > 2000) { lastSave = Date.now(); save(); } });
+  a.addEventListener('ended', () => { if (mine()) markEnded(); });
+  a.addEventListener('pause', () => { if (!mine() || a.ended || S.audio[p.id] !== 'playing') return; ui('play', msgAway); });
   $('#btn-play').onclick = () => {
-    const b = $('#btn-play'); b.disabled = true; b.textContent = '♪';
-    if (resume > 1 && st === 'playing') { try { AU.currentTime = resume; } catch (e) {} }
-    S.audio[p.id] = 'playing'; save(); keepAwake();
-    AU.play().catch(() => { b.disabled = false; b.innerHTML = IC.play; $('#au-st').innerHTML = '<b>Could not start the audio.</b> Check the sound and press play again.'; });
+    if (!mine()) return;
+    const rejoin = S.audio[p.id] === 'playing', pos = rejoin ? audioVirt(p.id) : 0;
+    ui('busy'); S.audio[p.id] = 'playing'; if (!rejoin) { S.audioPos[p.id] = 0; S.audioAt[p.id] = Date.now(); } save(); keepAwake(); lockMediaKeys(true);
+    a.play().then(() => {
+      if (!mine() || pos <= 0.5) return;
+      const seek = () => { if (!mine()) return; if (a.duration && pos >= a.duration - 0.5) { a.pause(); markEnded(); return; } try { a.currentTime = pos; } catch (e) {} };
+      if (a.readyState >= 1) seek(); else a.addEventListener('loadedmetadata', seek, { once: true });
+    }).catch(() => { if (!mine()) return; ui('play', '<b>Could not start the audio.</b> Check the sound and press play again.'); });
   };
 }
-function stopAudio() { if (AU) { try { AU.pause(); } catch (e) {} AU = null; } $$('audio').forEach(a => { try { a.pause(); } catch (e) {} }); }
+function stopAudio() { lockMediaKeys(false); if (AU) { const a = AU; AU = null; try { a.pause(); } catch (e) {} } $$('audio').forEach(a => { try { a.pause(); } catch (e) {} }); }
 
 /* recording (speaking): stays on this phone */
 let REC = null, recTick = null, recStart = 0;
@@ -795,17 +811,18 @@ async function toggleRec(pid) {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); const chunks = [];
     REC = new MediaRecorder(stream); REC.ondataavailable = e => chunks.push(e.data);
-    REC.onstop = () => { const blob = new Blob(chunks, { type: REC.mimeType || 'audio/mp4' }); RECS[pid] = { url: URL.createObjectURL(blob), sec: Math.round((Date.now() - recStart) / 1000) }; stream.getTracks().forEach(t => t.stop()); REC = null; clearInterval(recTick);
+    REC.onstop = () => { const blob = new Blob(chunks, { type: REC.mimeType || 'audio/mp4' }); RECS[pid] = { url: URL.createObjectURL(blob), sec: Math.round((Date.now() - recStart) / 1000) }; stream.getTracks().forEach(t => t.stop()); REC = null; clearInterval(recTick); if (!curPart() || curPart().id !== pid || S.status !== 'running') return;
       const pl = $('#rec-player'); if (pl) pl.innerHTML = `<audio controls src="${RECS[pid].url}" style="width:100%"></audio>`; const st = $('#rec-st'); if (st) st.textContent = 'Recorded ' + mmss(RECS[pid].sec) + '. Listen back, or record again to replace it.'; const b = $('#btn-rec'); if (b) { b.classList.remove('on'); b.innerHTML = 'Record<br>again'; } };
     REC.start(); recStart = Date.now(); const b = $('#btn-rec'); b.classList.add('on'); b.textContent = 'Stop'; $('#rec-st').textContent = 'Recording… speak now.';
     recTick = setInterval(() => { const t = $('#rec-timer'); if (t) t.textContent = mmss((Date.now() - recStart) / 1000); }, 500);
   } catch (e) { $('#rec-st').textContent = 'Microphone not available (' + (e.message || 'permission denied') + '). You can still practise aloud.'; }
 }
-function stopRec() { if (REC && REC.state !== 'inactive') { try { REC.stop(); } catch (e) {} } clearInterval(recTick); }
+function stopRec() { clearInterval(recTick); return new Promise(res => { if (REC && REC.state !== 'inactive') { REC.addEventListener('stop', () => setTimeout(res, 30), { once: true }); try { REC.stop(); } catch (e) { res(); } } else res(); }); }
 
 /* timer: the same rules as the computer page */
+function stopTimer() { clearInterval(tick); tick = null; }
 function startTimer() {
-  clearInterval(tick); S.lastTick = Date.now();
+  if (tick) return; S.lastTick = Date.now();
   const run = () => {
     if (S.status !== 'running' || S.phase !== 'run') return;
     const now = Date.now(), p = curPart(); if (!p) return;
@@ -815,16 +832,16 @@ function startTimer() {
     if (t) { $('#timer-v').textContent = exam ? mmss(Math.max(0, left)) : mmss(elapsed); t.className = 'timer' + (exam ? (left <= 60 ? ' danger' : left <= 300 ? ' warn' : '') : (left < 0 ? ' warn' : '')); }
     const pg = $('#prog'); if (pg) pg.style.width = Math.min(100, elapsed / S.secDur * 100) + '%';
     if (Math.floor(elapsed) % 5 === 0) save();
-    if (exam && left <= 0) { clearInterval(tick); finishSection(true); return; }
-    if (exam && S.assign && !S.partDone[p.id] && (S.partTime[p.id] || 0) >= p.min * 60 && !(p.kind === 'listening' && AU && !AU.paused && !AU.ended)) closePart(p);
+    if (exam && left <= 0) { stopTimer(); finishSection(true); return; }
+    if (exam && S.assign && !S.partDone[p.id] && (S.partTime[p.id] || 0) >= p.min * 60 && !(p.kind === 'listening' && audioLive(p.id))) closePart(p);
   };
-  run(); tick = setInterval(run, 1000);
+  tick = setInterval(run, 1000); run();
 }
 function closePart(p) {
   S.partDone[p.id] = true; stopRec(); stopAudio();
   const parts = curParts(), order = parts.map((x, i) => i).filter(i => i > S.pi).concat(parts.map((x, i) => i).filter(i => i < S.pi));
   const next = order.find(i => !S.partDone[parts[i].id]); save();
-  if (next === undefined) { clearInterval(tick); finishSection(true); return; }
+  if (next === undefined) { stopTimer(); finishSection(true); return; }
   gotoPart(next); toast('Time is up for ' + p.id + ': it is now closed.', 3500);
 }
 function unansweredNote() { const its = takenItems().filter(it => it.skill === curSkill()); const left = its.filter(it => !S.answers[it.id]).length; return its.length ? (left ? `${left} of ${its.length} questions are unanswered.` : 'All questions answered.') : ''; }
@@ -837,14 +854,17 @@ async function finishSection(auto) {
     const ok = await ask(`${esc(note)}${last ? 'Finish and submit the whole test?' : 'Finish ' + PLAN[sk].label + ' and go on? You cannot come back to it.'}`, last ? 'Submit' : 'Finish ' + PLAN[sk].label, 'Keep working');
     if (!ok || S.status !== 'running') return;
   } else toast(PLAN[sk].label + ': time is up. Your answers are kept.', 3500);
-  clearInterval(tick); stopRec(); stopAudio();
+  stopTimer(); await stopRec(); stopAudio();
   const el = Math.round((Date.now() - S.secStart) / 1000); S.secTime[sk] = S.mode === 'exam' ? Math.min(S.secDur, el) : el; S.secAuto[sk] = !!auto;
   S.si++; S.phase = 'intro'; S.pi = 0; save();
   if (S.si < S.skills.length) renderExam(); else submitAll();
 }
-async function leaveAttempt() {
-  const ok = await ask('Leave the test screen? Your answers stay saved on this phone and you can continue from Home. ' + (S.phase === 'run' && S.mode === 'exam' ? '<b>The clock keeps running.</b>' : ''), 'Leave for now', 'Stay');
-  if (!ok) return; clearInterval(tick); stopRec(); stopAudio(); dropAwake(); go('home');
+function leaveAttempt() {
+  openSheet('Leave the test screen?', `<p style="margin:0 0 16px">Your answers stay saved on this phone; continue later from Home.${S.phase === 'run' && S.mode === 'exam' ? ' <b>The clock keeps running, and so does the recording.</b>' : ''}</p><div style="display:grid;gap:10px"><button class="btn block" data-stay>Stay in the test</button><button class="btn ghost block" data-leave>Leave for now</button><button class="btn ghost block" data-discard style="color:var(--bad);border-color:var(--bad-soft)">Discard this attempt</button></div>`, sb => {
+    sb.querySelector('[data-stay]').onclick = closeSheet;
+    sb.querySelector('[data-leave]').onclick = async () => { closeSheet(); stopTimer(); await stopRec(); stopAudio(); dropAwake(); go('home'); };
+    sb.querySelector('[data-discard]').onclick = async () => { closeSheet(); const ok = await ask('Discard this attempt? All its answers on this phone are deleted and nothing is sent to your teacher.', 'Discard', 'Keep it'); if (!ok) return; stopTimer(); await stopRec(); stopAudio(); dropAwake(); S = Object.assign(fresh(), { name: S.name, sid: S.sid, ph: S.ph, clientId: S.clientId }); applyMins(null); save(); go('test'); };
+  });
 }
 
 /* grade + submit: the same record the computer page sends */
@@ -883,7 +903,8 @@ function paintStatus(kind) {
   const b = $('#btn-retry'); if (b) b.onclick = send;
 }
 async function startAgain() {
-  const ok = await ask('Start a new attempt? Your results here stay in your teacher’s records; this phone shows only the new attempt afterwards.', 'Start again', 'Cancel');
+  if (S.pending) { await send(); if (S.pending) { toast('Your last attempt has not been sent yet. Connect to the internet and press “Send now” first.', 4500); return; } }
+  const ok = await ask('Start a new attempt? Your submitted attempt stays with your teacher; this phone will show only the new one.', 'Start again', 'Cancel');
   if (!ok) return; S = Object.assign(fresh(), { name: S.name, sid: S.sid, ph: S.ph }); applyMins(null); save(); go('test');
 }
 
@@ -904,7 +925,7 @@ function showFeedback(host, short) {
   const chips = [x.reading != null && x.reading !== '' ? `Reading ${x.reading}/${x.rmax || 40}` : '', x.listening != null && x.listening !== '' ? `Listening ${x.listening}/${x.lmax || 35}` : ''].concat(['W1', 'W2', 'S1', 'S2', 'S3'].filter(k => mk[k] != null).map(k => `${k} ${mk[k]}/${MAXM[k]}`)).filter(Boolean);
   if (short) { host.innerHTML = `<div class="card fb-card row"><div class="grow"><div class="eyebrow">Your marks are ready</div><span class="fb-overall">${x.overall == null ? '—' : (+x.overall).toFixed(1)}<small> / 10 overall</small></span></div><button class="btn sm" data-go="results">Open</button></div>`; return; }
   const lab = { general: 'General comment', W1: TEST.writing.t1.title, W2: TEST.writing.t2.title, S: 'Speaking' };
-  const critBox = k => { const c = cr[k]; if (!c || typeof c !== 'object') return ''; const keys = Object.keys(CRIT_LABEL).filter(q => c[q] != null); return keys.length ? `<div class="crit">${keys.map(q => `<div><b>${esc(c[q])}</b>${CRIT_LABEL[q]}</div>`).join('')}</div>` : ''; };
+  const critBox = k => { const c = cr[k]; if (!c || typeof c !== 'object') return ''; const keys = Object.keys(CRIT_LABEL).filter(q => c[q] != null); return keys.length ? `<div class="crit">${keys.map(q => `<div><b>${esc(c[q])}<small style="font-size:12px;color:var(--muted)"> / ${k === 'W1' ? '2.5' : '5'}</small></b>${CRIT_LABEL[q]}</div>`).join('')}</div>` : ''; };
   host.innerHTML = `<div class="card fb-card"><div class="eyebrow">Marks and feedback</div><div class="row" style="align-items:baseline"><span class="fb-overall grow">${x.overall == null ? '—' : (+x.overall).toFixed(1)}<small> / 10 overall</small></span></div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0">${chips.map(c => `<span class="chip pu">${esc(c)}</span>`).join('')}</div>
     ${['general', 'W1', 'W2', 'S'].filter(k => fb[k] || cr[k]).map(k => `<details class="fold"${k === 'general' ? ' open' : ''}><summary>${esc(lab[k])}${mk[k] != null ? ` · ${mk[k]}/${MAXM[k]}` : ''}</summary><div class="in">${critBox(k)}${fb[k] ? `<div class="pre">${esc(fb[k])}</div>` : ''}</div></details>`).join('')}
@@ -964,7 +985,7 @@ function renderGuide() {
       <li>Listening: in exam mode each recording plays once and you hear every text twice on it. Keep the screen open.</li>
       <li>Writing is marked automatically after you submit; your teacher checks the marks. Speaking is marked by your teacher.</li>
       <li>No connection when you submit? Your answers stay on the phone and are sent the next time you open the app.</li></ul></div>
-    <div class="card"><h2>Install as an app</h2><ul class="rules"><li><b>iPhone (Safari):</b> Share → Add to Home Screen.</li><li><b>Android (Chrome):</b> menu ⋮ → Install app (or Add to Home screen).</li></ul></div>
+    <div class="card"><h2>Install as an app</h2><ul class="rules"><li>Install <b>before</b> you start the test: on iPhone the installed app does not see an attempt started in Safari.</li><li><b>iPhone (Safari):</b> Share → Add to Home Screen.</li><li><b>Android (Chrome):</b> menu ⋮ → Install app (or Add to Home screen).</li></ul></div>
     <div class="card"><h2>Teachers</h2><p class="sub" style="margin:0 0 12px">Attempts from this app go to the same records as the computer version. Mark, release and see the class report there.</p><a class="btn ghost block" href="${CONFIG.DESKTOP}" target="_blank" rel="noopener" style="text-decoration:none">Open the computer version</a></div>
     <p class="foot">© <b>LVLH</b> · Lê Viên Lan Hương · levienlanhuong</p>`;
 }
@@ -973,7 +994,8 @@ function renderGuide() {
 if (LOCAL) window.__mt = { get: () => S, set: f => { f(S, TEST); save(); if (S.status === 'running' && document.body.classList.contains('exam')) renderExam(); } };
 /* ---------------- boot ---------------- */
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { S.lastTick = Date.now(); if (S.pending && CONFIG.API_URL) send(); if (S.status === 'running' && S.phase === 'run' && document.body.classList.contains('exam')) keepAwake(); } });
-window.addEventListener('pagehide', () => { if (S.status === 'running') save(); });
+window.addEventListener('pagehide', () => { if (S.status !== 'running') return; const ta = $('#ta'), p = curPart(); if (ta && p && p.kind === 'writing') S.writing[p.id] = ta.value; save(); });
+setInterval(() => { if (S.status === 'running' && S.phase === 'run' && S.mode === 'exam' && !tick && Date.now() - S.secStart >= S.secDur * 1000) go('test'); }, 5000);
 if (S.assign) applyMins(S.assign);
 loadClasses(); refreshSettings(2);
 if (S.status === 'done') S.recLost = true;
