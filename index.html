@@ -992,6 +992,86 @@ function renderGuide() {
     <p class="foot">© <b>LVLH</b> · Lê Viên Lan Hương · levienlanhuong</p>`;
 }
 
+/* ---------------- live class (2026-12-10): the same backend actions as the computer page ----------------
+   progress reports for the teacher's Live class board; a waiting screen before Listening when the teacher holds it for the class;
+   classroom audio: no recording on the phone and one Listening clock from the moment the teacher opened it. */
+const LIVE = { cfg: {}, off: 0, at: 0, sig: '', beat: 0, waiting: false, waitT: null, fails: 0 };
+(() => { const st = document.createElement('style'); st.textContent = '.lv-wait{display:flex;gap:14px;align-items:flex-start}.lv-dot{width:14px;height:14px;border-radius:50%;background:var(--orange);margin-top:6px;flex:none;animation:lvp 1.4s ease-in-out infinite}@keyframes lvp{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}'; document.head.appendChild(st); })();
+async function liveGet() {   // 'ok' · 'none' (no live tools on the backend: no gate) · 'err' (no answer)
+  try {
+    const r = await fetch(CONFIG.API_URL + '?action=live&test=' + encodeURIComponent(CONFIG.TEST_ID) + '&_=' + Date.now());
+    const j = await r.json();
+    if (j && j.ok && j.cfg && typeof j.cfg === 'object') { LIVE.cfg = j.cfg; const t = new Date(j.now).getTime(); LIVE.off = isNaN(t) ? 0 : t - Date.now(); LIVE.at = Date.now(); LIVE.fails = 0; return 'ok'; }
+    if (j && (j.ok || (j.error && j.error !== 'busy' && !/^database error/.test(j.error)))) { LIVE.cfg = {}; LIVE.at = Date.now(); LIVE.fails = 0; return 'none'; }
+  } catch (e) {}
+  LIVE.fails++; return 'err';
+}
+const liveCode = () => (S.assign && S.assign.code ? String(S.assign.code).toUpperCase() : '');
+const liveRow = () => (liveCode() && LIVE.cfg[liveCode()]) || null;
+const liveSharedNow = () => !!(S.liveL && S.liveL.shared && S.mode === 'exam');
+function liveSnap() {
+  if (S.status === 'done') return S.liveDone || !S.liveId ? null : { stage: 'submitted', skill: '', part: '', left: null };
+  if (S.status !== 'running') return null;
+  const run = S.phase === 'run', p = run ? curPart() : null;
+  const stage = !S.liveId ? 'start' : LIVE.waiting ? 'wait' : run ? 'run' : 'intro';
+  return { stage, skill: curSkill() || '', part: p ? p.id : '', left: run && S.mode === 'exam' ? Math.round(S.secDur - (Date.now() - S.secStart) / 1000) : null };
+}
+async function liveSend(force) {
+  if (!CONFIG.API_URL || !S.name) return;
+  const s = liveSnap(); if (!s) return;
+  const sig = [S.clientId, s.stage, s.skill, s.part, S.si].join('|');
+  if (!force && sig === LIVE.sig && Date.now() - LIVE.beat < 60000) return;
+  LIVE.sig = sig; LIVE.beat = Date.now();
+  const body = Object.assign({ action: 'progress', test: CONFIG.TEST_ID, clientId: S.clientId, name: S.name, sid: S.sid || '', assign: S.assign ? S.assign.code : '', si: S.si, skills: (S.skills || []).join(',') }, s);
+  try {
+    const r = await fetch(CONFIG.API_URL, { method: 'POST', body: JSON.stringify(body), keepalive: true });
+    const j = await r.json();
+    if (j && j.ok) { if (s.stage === 'start' && !S.liveId) { S.liveId = rnd(4); save(); } if (s.stage === 'submitted') { S.liveDone = true; save(); } }
+    else LIVE.beat = 0;
+  } catch (e) { LIVE.beat = 0; }
+}
+if (CONFIG.API_URL) setInterval(() => { if (!document.hidden || S.status === 'done') liveSend(false); }, 3000);
+const _liveRenderIntro = renderIntro;
+renderIntro = function () {
+  clearTimeout(LIVE.waitT);
+  if (!CONFIG.API_URL || curSkill() !== 'listening' || S.mode !== 'exam' || !liveCode()) { LIVE.waiting = false; return _liveRenderIntro(); }
+  liveWaitScreen(false); liveCheckGate();
+};
+function liveWaitScreen(waiting) {
+  stopTimer(); stopAudio();
+  const r = liveRow(), shared = !!(r && r.shared);
+  view.innerHTML = xbar('Section ' + (S.si + 1) + ' of ' + S.skills.length) + `<div class="xbody"><div class="card"><div class="eyebrow">Section ${S.si + 1} of ${S.skills.length}</div>
+    <div class="lv-wait"><span class="lv-dot"></span><div><h2 style="margin:0 0 6px">${waiting ? 'Listening · wait for your teacher' : 'Listening · checking with your teacher…'}</h2>
+    <p class="sub" style="margin:0">${waiting ? `Your answers so far are kept. Your teacher will open Listening for the whole class${shared ? ' and play the recordings in the classroom' : ''}. Keep this screen open: it moves on by itself a few seconds after the teacher opens it.` : 'One moment, please.'}</p></div></div></div></div>`;
+  $('#btn-x').onclick = leaveAttempt;
+  if (waiting !== LIVE.waiting) { LIVE.waiting = waiting; liveSend(true); }
+}
+async function liveCheckGate() {
+  const res = await liveGet();
+  if (S.status !== 'running' || S.phase !== 'intro' || curSkill() !== 'listening' || !document.body.classList.contains('exam')) return;
+  if (res === 'err' && !LIVE.at) {                             // no answer yet: try a few times, then carry on without the gate
+    if (LIVE.fails < 6) { LIVE.waitT = setTimeout(liveCheckGate, 3000); return; }
+    LIVE.waiting = false; return _liveRenderIntro();
+  }
+  const r = res === 'none' ? null : liveRow();
+  if (!r || !r.gate) { LIVE.waiting = false; return _liveRenderIntro(); }
+  if (!r.openAt) { liveWaitScreen(true); LIVE.waitT = setTimeout(liveCheckGate, 5000 + Math.random() * 4000); return; }
+  LIVE.waiting = false;
+  if (!r.shared) { liveSend(true); return _liveRenderIntro(); }
+  const openAt = new Date(r.openAt).getTime() - LIVE.off, total = skillMinutes('listening') * 60;
+  S.liveL = { shared: true, openAt }; S.phase = 'run'; S.secStart = openAt; S.secDur = total; S.pi = 0; S.lastTick = Date.now(); save();
+  keepAwake(); renderRun(); liveSend(true);
+  if (Date.now() - openAt >= total * 1000) finishSection(true);
+}
+const _liveRenderAudio = renderAudio;
+renderAudio = function (p) {
+  if (!liveSharedNow()) return _liveRenderAudio(p);
+  if (AU) { try { AU.pause(); } catch (e) {} AU = null; } lockMediaKeys(false);
+  $('#audio').innerHTML = `<div class="grow"><div class="st"><b>The recording is played in the classroom.</b> Listen to the speakers and answer here. You can move between the parts at any time; the clock is for the whole of Listening.</div></div>`;
+};
+const _liveClosePart = closePart;
+closePart = function (p) { if (p && p.kind === 'listening' && liveSharedNow()) return; return _liveClosePart(p); };
+
 /* checks only (?local=1): a hook to fill answers without tapping each one */
 if (LOCAL) window.__mt = { get: () => S, set: f => { f(S, TEST); save(); if (S.status === 'running' && document.body.classList.contains('exam')) renderExam(); } };
 /* ---------------- boot ---------------- */
